@@ -386,6 +386,7 @@ function CitiExtensionsMfeViewer(props: CitiExtensionsMfeViewerProps) {
   // Snapshot of the resolved document data page parameters used for the last load.
   // Lets the cascade callback ignore field changes made by this component itself.
   const lastDocParamsKeyRef = useRef<string | null>(null);
+  const pendingDocumentFieldsSyncRef = useRef(false);
   const getDocParamsKey = useCallback(() => {
     try {
       return JSON.stringify(
@@ -1694,8 +1695,36 @@ function CitiExtensionsMfeViewer(props: CitiExtensionsMfeViewerProps) {
     ]
   );
 
+  const applyDocumentFields = useCallback(() => {
+    if (typeof documentFields !== 'object' || documentFields === null) return;
+    try {
+      const currentContent = pConnRef.current.getDataObject()?.caseInfo?.content ?? {};
+      const resolvedDocumentFields = Object.keys(documentFields).reduce(
+        (acc, key) => {
+          const field = documentFields[key];
+          if (typeof field === 'string') {
+            acc[key] = pConnRef.current.getValue(field, pConnRef.current.getPageReference());
+          }
+          return acc;
+        },
+        {} as Record<string, unknown>
+      );
+
+      pConnRef.current.updateState({
+        caseInfo: {
+          content: {
+            ...currentContent,
+            ...resolvedDocumentFields
+          }
+        }
+      });
+    } catch (err) {
+      console.warn('Failed to update document fields:', err);
+    }
+  }, [documentFields]);
+
   const onViewerStateChanged = useCallback(
-    (data: Record<string, unknown>) => {
+    async (data: Record<string, unknown>) => {
       if (featureFlags.fireEventToDynamicView) {
         PCore.getPubSubUtils().publish(VIEWER_STATE_CHANGED_PUBSUB_EVENT, data);
       }
@@ -1728,35 +1757,10 @@ function CitiExtensionsMfeViewer(props: CitiExtensionsMfeViewerProps) {
         updateTransientDocumentId(data.docId as string);
 
         if (featureFlags.updateDocumentFields) {
-          const currentContent = pConnRef.current.getDataObject()?.caseInfo?.content ?? {};
-
-          const resolvedDocumentFields =
-            typeof documentFields === 'object'
-              ? Object.keys(documentFields).reduce(
-                  (acc, key) => {
-                    const field = documentFields[key];
-                    if (typeof field === 'string') {
-                      acc[key] = pConnRef.current.getValue(
-                        field,
-                        pConnRef.current.getPageReference()
-                      );
-                    }
-                    return acc;
-                  },
-                  {} as Record<string, unknown>
-                )
-              : {};
-
-          pConnRef.current.updateState({
-            caseInfo: {
-              content: {
-                ...currentContent,
-                ...(typeof resolvedDocumentFields === 'object' && resolvedDocumentFields !== null
-                  ? resolvedDocumentFields
-                  : {})
-              }
-            }
-          });
+          applyDocumentFields();
+          // triggerFieldChange above may start an async form refresh whose response replaces
+          // caseInfo.content; re-apply once that refresh completes.
+          pendingDocumentFieldsSyncRef.current = true;
         }
 
         // Sync captures warning banner for the newly active document. Since the iframe
@@ -1791,10 +1795,33 @@ function CitiExtensionsMfeViewer(props: CitiExtensionsMfeViewerProps) {
       updateTransientDocumentId,
       featureFlags.captures,
       setCaptureWarningVisible,
-      documentFields,
+      applyDocumentFields,
       featureFlags.updateDocumentFields
     ]
   );
+
+  useEffect(() => {
+    if (!featureFlags.updateDocumentFields) return undefined;
+
+    const refreshCompleteEvent = PCore.getConstants().PUB_SUB_EVENTS.ON_REFRESH_COMPLETE;
+    const refreshSubscriptionId = `${subscriptionId}-refresh-complete`;
+
+    const handleRefreshComplete = () => {
+      if (!pendingDocumentFieldsSyncRef.current) return;
+      pendingDocumentFieldsSyncRef.current = false;
+      applyDocumentFields();
+    };
+
+    PCore.getPubSubUtils().subscribe(
+      refreshCompleteEvent,
+      handleRefreshComplete,
+      refreshSubscriptionId
+    );
+
+    return () => {
+      PCore.getPubSubUtils().unsubscribe(refreshCompleteEvent, refreshSubscriptionId);
+    };
+  }, [featureFlags.updateDocumentFields, applyDocumentFields, subscriptionId]);
 
   const onDocLoadError = useCallback((data: Record<string, unknown>) => {
     setIsLoading(false);
@@ -2133,6 +2160,11 @@ function CitiExtensionsMfeViewer(props: CitiExtensionsMfeViewerProps) {
         // Status is completed: update state and reload documents (which fires the event with showSplitMerge: true)
         setSamInProgress(false);
         updateSamInProgressStatusProperty(false);
+        const workStatus =
+          samStatusRef.current && samStatusRef.current.includes('Failed')
+            ? completedWorkStatusFailed
+            : completedWorkStatus;
+        await updateSplitMergeWorkStatus(workStatus);
         const nerInProgressFlag = nerInProgressRef.current;
         setLoadingMessage('Updating documents...');
         await loadDocumentsForViewerRef.current?.(false);
@@ -2186,12 +2218,6 @@ function CitiExtensionsMfeViewer(props: CitiExtensionsMfeViewerProps) {
         pConnRef.current
           .getActionsApi()
           .triggerFieldChange(isSAMOpenField, isSplitMergeOpenedRef.current);
-
-        const workStatus =
-          samStatusRef.current && samStatusRef.current.includes('Failed')
-            ? completedWorkStatusFailed
-            : completedWorkStatus;
-        await updateSplitMergeWorkStatus(workStatus);
       } else if (isCompleted === false) {
         // Status is not completed: retain info banner, keep samInProgress true (no event sent)
         setSamInProgress(true);
