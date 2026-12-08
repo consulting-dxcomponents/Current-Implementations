@@ -874,6 +874,9 @@ function CitiExtensionsIdp(props: CitiExtensionsIdpProps) {
             info.columnFieldName
           ) {
             fieldKey = `${info.fieldName}[${info.rowIndex}].${info.columnFieldName}`;
+            if (info.columnFieldIndex !== undefined) {
+              fieldKey += `[${info.columnFieldIndex}]`;
+            }
           }
           if (info.type === 'primitive-chip' && info.rowIndex !== undefined) {
             fieldKey = `${info.fieldName}[${info.rowIndex}]`;

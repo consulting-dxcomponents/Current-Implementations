@@ -230,6 +230,8 @@ export interface FieldFocusInfo {
   repeatableFieldName?: string;
   /** Repeatable-table: the column field key. */
   columnFieldName?: string;
+  /** Repeatable-table: index of the selected item when the column value is an array. */
+  columnFieldIndex?: number;
   /** Repeatable-table: the row index of the focused cell. Primitive-chip: the index of the selected chip. */
   rowIndex?: number;
   /** Current field value; repeatable rows/chips are JSON-stringified. */
@@ -751,6 +753,7 @@ const NestedArrayCell = ({
   hasError,
   onFocus,
   onBlur,
+  onChipSelect,
   onChange
 }: {
   value: string;
@@ -758,6 +761,7 @@ const NestedArrayCell = ({
   hasError: boolean;
   onFocus: () => void;
   onBlur: () => void;
+  onChipSelect?: (chipValue: string, index: number) => void;
   onChange: (v: string) => void;
 }): ReactElement => {
   const [initialLength] = useState(() => parseNestedArray(value).length);
@@ -771,6 +775,7 @@ const NestedArrayCell = ({
       hasError={hasError}
       onFocus={onFocus}
       onBlur={onBlur}
+      onChipSelect={onChipSelect}
       onChipsChange={newChips => onChange(JSON.stringify(newChips))}
     />
   );
@@ -784,6 +789,7 @@ interface RenderCellContext {
   onChange: (rowIdx: number, fieldKey: string, val: string) => void;
   onFieldFocus?: (info: FieldFocusInfo) => void;
   repeatableLabel?: string;
+  repeatableKey?: string;
   allRows: Array<Record<string, string>>;
 }
 
@@ -793,24 +799,41 @@ function renderRepeatableCell(
   rowIdx: number,
   ctx: RenderCellContext
 ): ReactElement {
-  if (!spec.editable)
+  if (!spec.editable) {
+    const emitReadOnlyFocus = (cellValue: string, columnFieldIndex?: number) =>
+      ctx.onFieldFocus?.({
+        type: 'repeatable-table',
+        fieldName: ctx.repeatableKey,
+        repeatableFieldName: ctx.repeatableLabel,
+        columnFieldName: spec.fieldKey,
+        columnFieldIndex,
+        rowIndex: rowIdx,
+        value: cellValue
+      });
+    if (spec.isNestedArray) {
+      const items = parseNestedArray(value);
+      if (items.length === 0) return <span>—</span>;
+      return (
+        <span>
+          {items.map((item, itemIdx) => (
+            // eslint-disable-next-line react/no-array-index-key
+            <span key={itemIdx}>
+              {itemIdx > 0 && ', '}
+              <span style={{ cursor: 'pointer' }} onClick={() => emitReadOnlyFocus(item, itemIdx)}>
+                {item}
+              </span>
+            </span>
+          ))}
+        </span>
+      );
+    }
     return (
       // Read-only cells aren't focusable, so a click triggers the bounding-box highlight.
-      <span
-        style={{ cursor: 'pointer' }}
-        onClick={() =>
-          ctx.onFieldFocus?.({
-            type: 'repeatable-table',
-            repeatableFieldName: ctx.repeatableLabel,
-            columnFieldName: spec.fieldKey,
-            rowIndex: rowIdx,
-            value
-          })
-        }
-      >
-        {spec.isNestedArray ? parseNestedArray(value).join(', ') || '—' : value || '—'}
+      <span style={{ cursor: 'pointer' }} onClick={() => emitReadOnlyFocus(value)}>
+        {value || '—'}
       </span>
     );
+  }
 
   const cellKey = `${rowIdx}_${spec.fieldKey}`;
   const shouldValidate = ctx.validated || ctx.touchedCells.has(cellKey);
@@ -825,6 +848,7 @@ function renderRepeatableCell(
     ctx.onFocus(value);
     const focusInfo: FieldFocusInfo = {
       type: 'repeatable-table',
+      fieldName: ctx.repeatableKey,
       repeatableFieldName: ctx.repeatableLabel,
       columnFieldName: spec.fieldKey,
       rowIndex: rowIdx,
@@ -846,6 +870,19 @@ function renderRepeatableCell(
           hasError={!!cellHasError}
           onFocus={onFocus}
           onBlur={onBlur}
+          onChipSelect={(chipValue, chipIndex) => {
+            const focusInfo: FieldFocusInfo = {
+              type: 'repeatable-table',
+              fieldName: ctx.repeatableKey,
+              repeatableFieldName: ctx.repeatableLabel,
+              columnFieldName: spec.fieldKey,
+              columnFieldIndex: chipIndex,
+              rowIndex: rowIdx,
+              value: chipValue
+            };
+            console.log('[IDP] Repeatable-table array item selected:', focusInfo);
+            ctx.onFieldFocus?.(focusInfo);
+          }}
           onChange={onChange}
         />
         {errSpan}
@@ -968,6 +1005,7 @@ export interface RepeatableRenderProps {
   /** When true, at least one row/chip is required; shows inline error if empty. */
   required?: boolean;
   label?: string;
+  repeatableKey?: string;
   onFieldFocus?: (info: FieldFocusInfo) => void;
 }
 
@@ -982,6 +1020,7 @@ export const RepeatableRender = ({
   readOnlyMode = false,
   required = false,
   label,
+  repeatableKey,
   onFieldFocus
 }: RepeatableRenderProps): ReactElement => {
   const orderedSpecs = sortByOrder(fieldSpecs).map(f =>
@@ -1092,6 +1131,7 @@ export const RepeatableRender = ({
       onChange: handleChange,
       onFieldFocus,
       repeatableLabel: label,
+      repeatableKey,
       allRows: rowValues
     });
 
