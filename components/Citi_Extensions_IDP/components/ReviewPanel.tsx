@@ -419,6 +419,7 @@ const ReviewPanel = forwardRef<ReviewPanelHandle, ReviewPanelProps>(function Rev
                     readOnlyMode={readOnlyMode}
                     required={(entry.spec as { required?: boolean }).required}
                     label={entry.spec.label}
+                    repeatableKey={(entry.spec as { repeatableKey: string }).repeatableKey}
                     onFieldFocus={onFieldFocus}
                     onFieldChange={(spec: IdpFieldSpec, prev: string, next: string) =>
                       handleInternalFieldChange(sectionLabel, spec, prev, next)
